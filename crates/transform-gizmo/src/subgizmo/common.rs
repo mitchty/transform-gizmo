@@ -1,11 +1,11 @@
-use crate::GizmoMode;
 use crate::color::Color32;
 use crate::math::{ray_to_plane_origin, segment_to_segment};
+use crate::GizmoMode;
 use enumset::EnumSet;
 use std::ops::{Add, RangeInclusive};
 
 use crate::shape::ShapeBuilder;
-use crate::{GizmoDirection, GizmoDrawData, config::PreparedGizmoConfig, gizmo::Ray};
+use crate::{config::PreparedGizmoConfig, gizmo::Ray, GizmoDirection, GizmoDrawData};
 use glam::{DMat3, DMat4, DQuat, DVec3};
 
 use super::Picked;
@@ -343,12 +343,31 @@ pub(crate) fn plane_size(config: &PreparedGizmoConfig) -> f64 {
         as f64
 }
 
+/// Positive 1 iff the positive end of the local axis is nearer to the render
+/// camera than the gizmo origin. Negative 1 otherwise. Edge-on counts as
+/// positive so the gizmo doesn't flicker weirdly at boundary conditions.
+fn axis_facing_eye(config: &PreparedGizmoConfig, axis: DVec3) -> f64 {
+    let axis = if config.local_space() {
+        config.rotation * axis
+    } else {
+        axis
+    };
+
+    if config.eye_to_model_dir.dot(axis) < 0.0 {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
+/// Plane handles sit in the quadrant facing the camera, so they stay more easily
+/// reachable when the view moves to another quadrant of the gizmo 3d scene.
 pub(crate) fn plane_local_origin(config: &PreparedGizmoConfig, direction: GizmoDirection) -> DVec3 {
     let offset = config.scale_factor * config.visuals.gizmo_size * 0.5;
 
     let a = plane_bitangent(direction);
     let b = plane_tangent(direction);
-    (a + b) * offset as f64
+    (a * axis_facing_eye(config, a) + b * axis_facing_eye(config, b)) * offset as f64
 }
 
 pub(crate) fn plane_global_origin(
@@ -424,4 +443,66 @@ pub(crate) fn gizmo_color(
     };
 
     color.linear_multiply(alpha)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::GizmoOrientation;
+
+    fn config(eye: DVec3) -> PreparedGizmoConfig {
+        let mut config = PreparedGizmoConfig::default();
+        config.scale_factor = 1.0;
+        config.eye_to_model_dir = eye;
+        config
+    }
+
+    fn expected(config: &PreparedGizmoConfig, a: f64, b: f64, direction: GizmoDirection) -> DVec3 {
+        let offset = (config.visuals.gizmo_size * 0.5) as f64;
+        (plane_bitangent(direction) * a + plane_tangent(direction) * b) * offset
+    }
+
+    #[test]
+    fn plane_handles_start_in_the_positive_quadrant_edge_on() {
+        let config = config(DVec3::ZERO);
+        for direction in [GizmoDirection::X, GizmoDirection::Y, GizmoDirection::Z] {
+            assert_eq!(
+                plane_local_origin(&config, direction),
+                expected(&config, 1.0, 1.0, direction)
+            );
+        }
+    }
+
+    #[test]
+    fn plane_handles_follow_the_camera_quadrant() {
+        // X plane spans Y (bitangent) and Z (tangent).
+        for (eye, a, b) in [
+            (DVec3::new(1.0, 1.0, 1.0), 1.0, 1.0),
+            (DVec3::new(1.0, -1.0, 1.0), -1.0, 1.0),
+            (DVec3::new(1.0, 1.0, -1.0), 1.0, -1.0),
+            (DVec3::new(-1.0, -1.0, -1.0), -1.0, -1.0),
+        ] {
+            let config = config(eye.normalize());
+            assert_eq!(
+                plane_local_origin(&config, GizmoDirection::X),
+                expected(&config, a, b, GizmoDirection::X),
+                "eye {eye}"
+            );
+        }
+    }
+
+    #[test]
+    fn plane_handles_use_the_gizmo_axes_in_local_space() {
+        let mut config = config(DVec3::X);
+        config.orientation = GizmoOrientation::Local;
+        // Local Z points along world negative X, away from an eye on positive X
+        // in ye olde bevy coord system.
+        config.rotation = DQuat::from_rotation_y(-std::f64::consts::FRAC_PI_2);
+        config.eye_to_model_dir = DVec3::X;
+        // Y plane spans the Z bitangent and X tangent.
+        let origin = plane_local_origin(&config, GizmoDirection::Y);
+        let offset = (config.visuals.gizmo_size * 0.5) as f64;
+        assert!((origin.z + offset).abs() < 1e-9, "{origin}");
+        assert!((origin.x - offset).abs() < 1e-9, "{origin}");
+    }
 }
