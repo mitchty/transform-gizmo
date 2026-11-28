@@ -228,6 +228,15 @@ impl GizmoTarget {
     pub fn latest_result(&self) -> Option<GizmoResult> {
         self.latest_result
     }
+
+    /// A target that reports when it is mid-drag.
+    ///
+    /// Only the gizmo update system sets this so that downstream tests/users
+    /// wanting to validate "while the gizmo is active" paths can do so.
+    pub fn with_active(mut self, active: bool) -> Self {
+        self.is_active = active;
+        self
+    }
 }
 
 /// Marker used to specify which camera to use for gizmos.
@@ -654,4 +663,22 @@ fn cleanup_old_data(
     draw_data_handles
         .handles
         .retain(|uuid, _| gizmos_to_keep.contains(uuid));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_default_target_is_idle_and_with_active_flips_only_that() {
+        let idle = GizmoTarget::default();
+        assert!(!idle.is_active());
+
+        let active = idle.with_active(true);
+        assert!(active.is_active());
+        assert!(!active.is_focused());
+        assert!(active.latest_result().is_none());
+
+        assert!(!active.with_active(false).is_active());
+    }
 }
