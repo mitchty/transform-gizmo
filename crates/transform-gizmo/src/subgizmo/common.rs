@@ -91,7 +91,7 @@ pub(crate) fn pick_arrow(
 ) -> PickResult {
     let ray_length = 1e+14;
 
-    let direction = gizmo_normal(config, direction);
+    let direction = gizmo_normal(config, direction) * arrow_flip(config, direction);
 
     let mut arrow_params = arrow_params(config, direction, mode);
     arrow_params.start += config.translation;
@@ -197,7 +197,7 @@ pub(crate) fn draw_arrow(
         config.pixels_per_point,
     );
 
-    let direction = gizmo_local_normal(config, direction);
+    let direction = gizmo_local_normal(config, direction) * arrow_flip(config, direction);
 
     let arrow_params = arrow_params(config, direction, mode);
 
@@ -360,6 +360,16 @@ fn axis_facing_eye(config: &PreparedGizmoConfig, axis: DVec3) -> f64 {
     }
 }
 
+/// Arrows are now drawn and picked/follow the active side facing the camera,
+/// basically the same change I made as the plane handle box thingies. Nothing
+/// else changes just makes it slightly easier to move something according to
+/// that axis. I would add another but this gizmo is already fiddly to touch so
+/// just rotate the camera if you want to move easily the other direction is the
+/// general gist.
+fn arrow_flip(config: &PreparedGizmoConfig, direction: GizmoDirection) -> f64 {
+    axis_facing_eye(config, gizmo_local_normal(config, direction))
+}
+
 /// Plane handles sit in the quadrant facing the camera, so they stay more easily
 /// reachable when the view moves to another quadrant of the gizmo 3d scene.
 pub(crate) fn plane_local_origin(config: &PreparedGizmoConfig, direction: GizmoDirection) -> DVec3 {
@@ -489,6 +499,30 @@ mod tests {
                 "eye {eye}"
             );
         }
+    }
+
+    #[test]
+    fn arrows_point_toward_the_camera() {
+        for (eye, x, y, z) in [
+            (DVec3::new(1.0, 1.0, 1.0), 1.0, 1.0, 1.0),
+            (DVec3::new(-1.0, 1.0, -1.0), -1.0, 1.0, -1.0),
+            (DVec3::new(1.0, -1.0, 1.0), 1.0, -1.0, 1.0),
+        ] {
+            let config = config(eye.normalize());
+            assert_eq!(arrow_flip(&config, GizmoDirection::X), x, "x eye {eye}");
+            assert_eq!(arrow_flip(&config, GizmoDirection::Y), y, "y eye {eye}");
+            assert_eq!(arrow_flip(&config, GizmoDirection::Z), z, "z eye {eye}");
+        }
+    }
+
+    #[test]
+    fn arrows_follow_the_camera_in_local_space() {
+        let mut config = config(DVec3::X);
+        config.orientation = GizmoOrientation::Local;
+        // Local Z points along world negative X, away from an eye on positive X.
+        config.rotation = DQuat::from_rotation_y(-std::f64::consts::FRAC_PI_2);
+        assert_eq!(arrow_flip(&config, GizmoDirection::Z), -1.0);
+        assert_eq!(arrow_flip(&config, GizmoDirection::X), 1.0);
     }
 
     #[test]
