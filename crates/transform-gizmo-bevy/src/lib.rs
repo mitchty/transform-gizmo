@@ -199,6 +199,10 @@ impl Default for GizmoHotkeys {
 /// If target grouping is enabled in [`GizmoOptions`],
 /// a single gizmo is used for all targets. Otherwise
 /// a separate gizmo is used for each target entity.
+///
+/// A target with a parent (`ChildOf`) is shown where it is in world space
+/// coordinates, and a drag is written back as a local [`Transform`], using the
+/// parent's [`GlobalTransform`].
 #[derive(Component, Copy, Clone, Debug, Default)]
 pub struct GizmoTarget {
     /// Whether any part of the gizmo is currently focused.
@@ -385,11 +389,35 @@ pub struct GizmoDragStarted;
 #[derive(Debug, Message, Default)]
 pub struct GizmoDragging;
 
+/// The gizmo works in for a specific target and its local `Transform` is
+/// visible in world space via the parent, as the camera's view matrix and
+/// cursor ray are both world space. No parent means local already is world and
+/// passed through untouched for the calculation.
+fn world_pose(parent: Option<&GlobalTransform>, local: Transform) -> Transform {
+    match parent {
+        Some(parent) => parent.mul_transform(local).compute_transform(),
+        None => local,
+    }
+}
+
+/// Inverse of [`world_pose`] what to write into the target local `Transform` so
+/// that it ends up at `world` coordinates under `parent`.
+fn local_pose(parent: Option<&GlobalTransform>, world: Transform) -> Transform {
+    match parent {
+        Some(parent) => GlobalTransform::from(world).reparented_to(parent),
+        None => world,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn update_gizmos(
     q_window: Query<&Window, With<PrimaryWindow>>,
     q_gizmo_camera: Query<(&Camera, &GlobalTransform), With<GizmoCamera>>,
-    mut q_targets: Query<(Entity, &mut Transform, &mut GizmoTarget), Without<GizmoCamera>>,
+    mut q_targets: Query<
+        (Entity, &mut Transform, &mut GizmoTarget, Option<&ChildOf>),
+        Without<GizmoCamera>,
+    >,
+    q_parents: Query<&GlobalTransform>,
     mut drag_started: MessageReader<GizmoDragStarted>,
     mut dragging: MessageReader<GizmoDragging>,
     gizmo_options: Res<GizmoOptions>,
@@ -500,9 +528,18 @@ fn update_gizmos(
     let mut target_entities: Vec<Entity> = vec![];
     let mut target_transforms: Vec<Transform> = vec![];
 
-    for (entity, mut target_transform, mut gizmo_target) in &mut q_targets {
+    let parent_of = |child_of: Option<&ChildOf>| {
+        child_of
+            .and_then(|c| q_parents.get(c.parent()).ok())
+            .copied()
+    };
+
+    for (entity, mut target_transform, mut gizmo_target, child_of) in &mut q_targets {
+        let parent = parent_of(child_of);
+        let world = world_pose(parent.as_ref(), *target_transform);
+
         target_entities.push(entity);
-        target_transforms.push(*target_transform);
+        target_transforms.push(world);
 
         if gizmo_options.group_targets {
             gizmo_storage
@@ -528,9 +565,9 @@ fn update_gizmos(
         let gizmo_result = gizmo.update(
             gizmo_interaction,
             &[math::Transform {
-                translation: target_transform.translation.as_dvec3().into(),
-                rotation: target_transform.rotation.as_dquat().into(),
-                scale: target_transform.scale.as_dvec3().into(),
+                translation: world.translation.as_dvec3().into(),
+                rotation: world.rotation.as_dquat().into(),
+                scale: world.scale.as_dvec3().into(),
             }],
         );
 
@@ -545,9 +582,12 @@ fn update_gizmos(
                 continue;
             };
 
-            target_transform.translation = DVec3::from(result_transform.translation).as_vec3();
-            target_transform.rotation = DQuat::from(result_transform.rotation).as_quat();
-            target_transform.scale = DVec3::from(result_transform.scale).as_vec3();
+            let result_world = Transform {
+                translation: DVec3::from(result_transform.translation).as_vec3(),
+                rotation: DQuat::from(result_transform.rotation).as_quat(),
+                scale: DVec3::from(result_transform.scale).as_vec3(),
+            };
+            *target_transform = local_pose(parent.as_ref(), result_world);
         }
 
         gizmo_target.latest_result = gizmo_result.map(|(result, _)| result);
@@ -572,7 +612,9 @@ fn update_gizmos(
 
         let is_focused = gizmo.is_focused();
 
-        for (i, (_, mut target_transform, mut gizmo_target)) in q_targets.iter_mut().enumerate() {
+        for (i, (_, mut target_transform, mut gizmo_target, child_of)) in
+            q_targets.iter_mut().enumerate()
+        {
             gizmo_target.is_active = gizmo_result.is_some();
             gizmo_target.is_focused = is_focused;
 
@@ -582,9 +624,12 @@ fn update_gizmos(
                     continue;
                 };
 
-                target_transform.translation = DVec3::from(result_transform.translation).as_vec3();
-                target_transform.rotation = DQuat::from(result_transform.rotation).as_quat();
-                target_transform.scale = DVec3::from(result_transform.scale).as_vec3();
+                let result_world = Transform {
+                    translation: DVec3::from(result_transform.translation).as_vec3(),
+                    rotation: DQuat::from(result_transform.rotation).as_quat(),
+                    scale: DVec3::from(result_transform.scale).as_vec3(),
+                };
+                *target_transform = local_pose(parent_of(child_of).as_ref(), result_world);
             }
 
             gizmo_target.latest_result = gizmo_result.as_ref().map(|(result, _)| *result);
@@ -668,6 +713,7 @@ fn cleanup_old_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy_math::{EulerRot, Quat, Vec3};
 
     #[test]
     fn a_default_target_is_idle_and_with_active_flips_only_that() {
@@ -680,5 +726,73 @@ mod tests {
         assert!(active.latest_result().is_none());
 
         assert!(!active.with_active(false).is_active());
+    }
+
+    fn turned_scaled_parent() -> GlobalTransform {
+        GlobalTransform::from(Transform {
+            translation: Vec3::new(10.0, 0.0, 0.0),
+            rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            scale: Vec3::splat(2.0),
+        })
+    }
+
+    fn close(a: Transform, b: Transform) -> bool {
+        a.translation.abs_diff_eq(b.translation, 1e-4)
+            && a.rotation.abs_diff_eq(b.rotation, 1e-4)
+            && a.scale.abs_diff_eq(b.scale, 1e-4)
+    }
+
+    #[test]
+    fn without_a_parent_the_pose_is_passed_through_both_ways_untouched() {
+        let pose = Transform {
+            translation: Vec3::new(1.0, 2.0, 3.0),
+            rotation: Quat::from_rotation_x(0.3),
+            scale: Vec3::new(1.0, 2.0, 3.0),
+        };
+        assert_eq!(world_pose(None, pose), pose);
+        assert_eq!(local_pose(None, pose), pose);
+    }
+
+    #[test]
+    fn a_child_is_seen_in_world_space_through_its_parent() {
+        // Local +x under a parent turned a quarter about Y and doubled is world -z, twice as far,
+        // from the parent's origin.
+        let local = Transform::from_xyz(1.0, 0.0, 0.0);
+        let world = world_pose(Some(&turned_scaled_parent()), local);
+        assert!(
+            world
+                .translation
+                .abs_diff_eq(Vec3::new(10.0, 0.0, -2.0), 1e-4),
+            "{world:?}"
+        );
+        assert!(world.scale.abs_diff_eq(Vec3::splat(2.0), 1e-4), "{world:?}");
+    }
+
+    #[test]
+    fn a_world_pose_the_gizmo_produced_is_written_back_as_the_local_pose_that_lands_there() {
+        let parent = turned_scaled_parent();
+        let dragged_world = Transform {
+            translation: Vec3::new(11.0, 4.0, -2.0),
+            rotation: Quat::from_euler(EulerRot::XYZ, 0.2, 0.4, -0.1),
+            scale: Vec3::new(1.0, 2.0, 3.0),
+        };
+        let local = local_pose(Some(&parent), dragged_world);
+        // Putting that local back under the parent has to land exactly where the gizmo put it.
+        assert!(
+            close(world_pose(Some(&parent), local), dragged_world),
+            "{local:?}"
+        );
+    }
+
+    #[test]
+    fn a_local_pose_survives_the_trip_to_world_and_back() {
+        let parent = turned_scaled_parent();
+        let local = Transform {
+            translation: Vec3::new(-1.0, 2.0, 0.5),
+            rotation: Quat::from_euler(EulerRot::XYZ, 0.7, -0.2, 0.3),
+            scale: Vec3::splat(1.5),
+        };
+        let there_and_back = local_pose(Some(&parent), world_pose(Some(&parent), local));
+        assert!(close(there_and_back, local), "{there_and_back:?}");
     }
 }
