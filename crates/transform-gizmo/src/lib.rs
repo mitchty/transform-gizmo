@@ -4,9 +4,9 @@
 //!
 //! # Usage
 //!
-//! If you are using the [Bevy](https://bevyengine.org/) game engine or [Egui](https://github.com/emilk/egui) library in your
-//! application, you will most likely want to use [transform-gizmo-bevy](https://docs.rs/transform-gizmo-bevy)
-//! or [transform-gizmo-egui](https://docs.rs/transform-gizmo-egui).
+//! If you are using the [Bevy](https://bevyengine.org/) game engine in your
+//! application, you will most likely want to use `transform-gizmo-bevy` from
+//! this same repository.
 //!
 //! Alternatively, this library can be easily used with any framework. For interacting with the gizmo,
 //! all you will need to do is give [`Gizmo::update`] sufficient

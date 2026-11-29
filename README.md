@@ -17,10 +17,6 @@
 
 [`transform-gizmo-bevy`](https://docs.rs/transform-gizmo-bevy) provides a Plugin for easy integration into the [Bevy Engine](https://bevyengine.org/).
 
-### Egui
-
-[`transform-gizmo-egui`](https://docs.rs/transform-gizmo-egui) enables you to use the Gizmo wherever [Egui](https://github.com/emilk/egui) is used.
-
 ### Other
 
 For interacting with the gizmo, all you will need to do is give `Gizmo::update` sufficient

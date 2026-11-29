@@ -141,18 +141,12 @@ pub(crate) fn ray_to_ray(a1: DVec3, adir: DVec3, b1: DVec3, bdir: DVec3) -> (f64
     let d = adir.dot(w);
     let e = bdir.dot(w);
     let dot = 1.0 - b * b;
-    let ta;
-    let tb;
 
     if dot < 1e-8 {
-        ta = 0.0;
-        tb = e;
+        (0.0, e)
     } else {
-        ta = (b * e - d) / dot;
-        tb = (e - b * d) / dot;
+        ((b * e - d) / dot, (e - b * d) / dot)
     }
-
-    (ta, tb)
 }
 
 /// Finds points on two segments that are closest to each other.
