@@ -19,8 +19,8 @@ name = "transform-gizmo"
 transform-gizmo = { version = "0.11.0", path = "crates/transform-gizmo" }
 transform-gizmo-bevy = { version = "0.11.0", path = "crates/transform-gizmo-bevy" }
 
-glam = { version = "~0", features = ["mint"] }
-mint = "~0"
+glam = { version = "~0.33", features = ["mint"] }
+mint = "~0.5"
 enum_dispatch = "~0"
 ahash = "~0"
 enumset = "~1"
